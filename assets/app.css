@@ -200,3 +200,9 @@ dialog::backdrop{background:#24050899;backdrop-filter:blur(3px)}
 @media (max-width:560px){.flag{font-size:13px;padding:2px 10px;gap:0 8px}.flag button{padding:8px 4px}.times .in{padding:8px 6px}.links{grid-template-columns:1fr}.linkbox .btn{flex:1}.dlg{padding:18px}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 @media print{.side,.bar,.tabs,.tools,.flag{display:none}.admin{display:block}.heat{max-height:none}}
+.strip i.sg{background:var(--c);color:var(--t);grid-auto-flow:row;gap:1px;align-content:center}
+.strip i small{font:700 11px/1 var(--sans)}
+.strip i{height:38px}
+.strip i.cur{outline:2px solid var(--deep);outline-offset:2px}
+.legend.key{grid-column:1/-1;margin:12px 0 0}
+.after{padding:20px 20px 0}.after .strip{margin-top:10px}

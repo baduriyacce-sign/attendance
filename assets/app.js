@@ -159,6 +159,28 @@ function assign(id, cls, m) {
   if (p && p < b.length && m.min >= b[p][0] - cfg.early && !findLesson(m.date, id, m.d, p, cls) && findLesson(m.date, id, m.d, p + 1, cls)) return p + 1;
   return p;
 }
+// Periods one signature colours on the class page: {class: {p4: 'o'}}. o on time, l late, r relief, c covered by the lesson before.
+function marksOf(r) {
+  var b = bell(r.d), p = r.p, L = p && findLesson(r.date, r.t, r.d, p, r.cls), o = {};
+  function put(c, q, v) { if (CLASSES.indexOf(c) >= 0) (o[c] = o[c] || {})['p' + q] = v; }
+  if (!p && r.min < b[0][0]) { L = findLesson(r.date, r.t, r.d, 1, r.cls); if (L) p = 1; }
+  if (!p || !b[p - 1]) return o;
+  var v = !L && r.relief ? 'r' : r.min - b[p - 1][0] > cfg.grace ? 'l' : 'o';
+  (L ? L.c : [r.cls]).forEach(function (c) { put(c, p, v); });
+  while (L && cfg.carry && p < b.length && b[p - 1][1] === b[p][0]) {
+    var was = L.c; p++;
+    L = lessonsOf(r.date, r.t, r.d, p).filter(function (q) { return q.c.some(function (c) { return was.indexOf(c) >= 0; }); })[0];
+    if (L) L.c.forEach(function (c) { put(c, p, 'c'); });
+  }
+  return o;
+}
+var BOARD = { o: 'ontime', l: 'late', r: 'relief', c: 'ontime' };
+// After a deletion, rebuilds the class-page colours of that day from the records that are left.
+function boardWrites(gone) {
+  var left = records.filter(function (x) { return x.date === gone.date && x.id !== gone.id; }), all = {};
+  left.forEach(function (x) { var m = marksOf(x); Object.keys(m).forEach(function (c) { all[c] = Object.assign({}, m[c], all[c]); }); });
+  return Object.keys(marksOf(gone)).map(function (c) { return ['board/' + gone.date + '_' + slug(c), all[c] || null]; });
+}
 function counted(date) { return cfg.off.indexOf(date) < 0 && date >= (ix.first < cfg.start ? ix.first : cfg.start); }
 function lessonState(date, id, L) {
   var b = bell(L.d), S = b[L.p - 1]; if (!S) return { k: 'off' };
@@ -219,7 +241,7 @@ function ready() { if (window.FIREBASE_CONFIG && window.FIREBASE_CONFIG.projectI
 function openSign(a) {
   if (!ready()) return; var me = ++turn;
   notice('Loading…', 'Opening the attendance form.');
-  limit(Promise.resolve(SIGN || import('./teacher-db.js').then(function (m) { if (!SIGN) { m.init(window.FIREBASE_CONFIG); SIGN = m; } return SIGN; })).then(function (m) { return m.config(); }), 20000).then(function (c) {
+  limit(Promise.resolve(SIGN || import('./teacher-db.js?v=2').then(function (m) { if (!SIGN) { m.init(window.FIREBASE_CONFIG); SIGN = m; } return SIGN; })).then(function (m) { return m.config(); }), 20000).then(function (c) {
     if (me !== turn) return;
     if (!admin) { useConfig(c); staff = []; tables = [blank()]; records = []; index(); }
     if (a[0] === 'attendance') teacherPage(a[1]); else homePage();
@@ -231,7 +253,7 @@ function openAdmin(sec) {
   if (!ready()) return; var me = ++turn;
   if (admin) { adminPage(sec); return; }
   notice('Loading…', 'Opening the admin dashboard.');
-  (DB ? Promise.resolve() : import('./admin-db.js').then(function (m) {
+  (DB ? Promise.resolve() : import('./admin-db.js?v=2').then(function (m) {
     if (DB) return; m.init(window.FIREBASE_CONFIG); DB = m;
     return new Promise(function (ok) { m.onUser(function (u) { var first = user === undefined; user = u; if (first) ok(); else if (!u && admin) { admin = false; stopLive(); if (/^admin/.test(path())) route(); } }); });
   })).then(function () {
@@ -283,6 +305,7 @@ function findTeacher(v) {
   v = v.trim().toUpperCase().replace(/\s+/g, ''); if (!v) return null;
   return ix.t[v] || (/^\d+$/.test(v) ? staff.filter(function (t) { return /^\d+$/.test(t.id) && +t.id === +v; })[0] : null) || null;
 }
+var BLEG = '<div class="legend key">' + chip('ontime') + chip('late') + chip('relief') + '</div>';
 function teacherPage(s) {
   var cls = CLASSES.filter(function (c) { return slug(c) === s; })[0];
   document.title = (cls || 'Class') + ' attendance';
@@ -290,11 +313,37 @@ function teacherPage(s) {
     app.innerHTML = shell('<main class="sheet"><div class="stack"><h2>This class link is not valid</h2><p>Choose your class to continue.</p>' + classSelect('hc', '') + '<button class="btn main big" data-act="goclass">Open attendance form</button></div></main>');
     return;
   }
-  app.innerHTML = shell('<main class="sheet"><section class="now" aria-label="Current class and period"><div><div class="cls">' + esc(cls) + '</div><div class="clock" id="clk"></div></div><div class="oval per" id="per"></div><div class="strip" id="strip" aria-hidden="true"></div></section>' +
+  app.innerHTML = shell('<main class="sheet"><section class="now" aria-label="Current class and period"><div><div class="cls">' + esc(cls) + '</div><div class="clock" id="clk"></div></div><div class="oval per" id="per"></div><div class="strip" id="strip" role="list" aria-label="Periods signed today"></div>' + BLEG + '</section>' +
     '<form class="stack" id="sign" novalidate><label class="field"><span>Teacher ID</span><input class="in" id="tid" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="8" placeholder="Example: 06" style="font-size:20px"></label>' +
     '<div class="who" id="who" aria-live="polite"></div><label class="field"><span>Grade</span><input class="in" readonly value="' + esc(cls) + '"></label>' +
     '<label class="check"><input type="checkbox" id="rel"><span>Relief Work</span></label><p class="err" id="serr" role="alert"></p><button class="btn main big">Submit attendance</button></form></main><p class="foot small"><a href="#/">Choose a different class</a></p>');
-  view = { cls: cls };
+  view = { cls: cls, board: {} };
+  var opened = Date.now(), asked = 0;
+  function strip() {
+    var m = moment(), p = periodAt(m.d, m.min); if (!$('#strip')) return;
+    $('#strip').innerHTML = bell(m.d).map(function (b, i) {
+      var v = view.board['p' + (i + 1)], k = v && (v !== 'c' || m.min >= b[0]) ? BOARD[v] : '';
+      return '<i role="listitem" class="' + (k ? 'sg ' + k : m.min >= b[1] ? 'past' : i + 1 === p ? 'on' : '') + (i + 1 === p ? ' cur' : '') + '" aria-label="Period ' + (i + 1) + (k ? ', signed, ' + LABEL[k] : ', not signed') + '">' + (i + 1) + (k ? '<small aria-hidden="true">' + MARK[k] + '</small>' : '') + '</i>' + (i === 0 || (i === 5 && m.d !== 5) ? '<i class="brk" aria-hidden="true"></i>' : '');
+    }).join('');
+  }
+  function loadBoard() {
+    asked = Date.now();
+    var id = moment().date + '_' + slug(cls);
+    return limit(SIGN.board(id), 15000).then(function (b) { if (me === turn) { view.board = b || {}; strip(); } }).catch(function (e) { console.error(e); });
+  }
+  // Checks for new signatures every 30 seconds while the page is on screen, for up to 20 minutes.
+  function poll() { if (!document.hidden && Date.now() - asked > 30000 && Date.now() - opened < 1200000) loadBoard(); }
+  // Colours are extra: attendance is already saved, so a problem here never blocks a teacher.
+  function mark(r) {
+    var all = marksOf(r);
+    return Promise.all(Object.keys(all).map(function (c) {
+      var id = r.date + '_' + slug(c);
+      return SIGN.board(id).then(function (b) {
+        var add = {}; b = b || {}; Object.keys(all[c]).forEach(function (k) { if (!b[k]) add[k] = all[c][k]; });
+        return Object.keys(add).length ? SIGN.mark(id, add) : null;
+      });
+    })).catch(function (e) { console.error(e); }).then(loadBoard);
+  }
   function who() {
     var v = $('#tid').value, t = findTeacher(v), m = moment(), h = '<span class="muted">Your name appears here</span>';
     if (v.trim() && !t) h = view.busy ? '<span class="muted">Checking ID…</span>' : view.fail ? '<span class="err">No internet connection. Your ID could not be checked.</span>' : '<span class="err">No teacher has this ID</span>';
@@ -337,9 +386,10 @@ function teacherPage(s) {
       var m = moment(), p = assign(t.id, cls, m), r = { t: t.id, name: t.name, cls: cls, relief: $('#rel').checked };
       return limit(SIGN.sign([m.date, t.id, slug(cls), p].join('_'), r), 20000).then(function () {
         if (me !== turn) return;
-        tick = null;
-        $('.sheet').innerHTML = '<div class="done" role="status" tabindex="-1"><div class="tick">' + icon('check') + '</div><h2>Your Attendance Recorded Successfully</h2><p><b>' + esc(t.name) + '</b><br>' + esc(cls) + ' · Period ' + p + ' · ' + t12(m.min) + ' · ' + DAY[m.d] + (r.relief ? '<br>Relief Work' : '') + '</p><button class="btn" data-act="again">Sign another teacher</button></div>';
+        $('.sheet').innerHTML = '<div class="after"><b>' + esc(cls) + ' today</b><div class="strip" id="strip" role="list" aria-label="Periods signed today"></div>' + BLEG + '</div><div class="done" role="status" tabindex="-1"><div class="tick">' + icon('check') + '</div><h2>Your Attendance Recorded Successfully</h2><p><b>' + esc(t.name) + '</b><br>' + esc(cls) + ' · Period ' + p + ' · ' + t12(m.min) + ' · ' + DAY[m.d] + (r.relief ? '<br>Relief Work' : '') + '</p><button class="btn" data-act="again">Sign another teacher</button></div>';
+        strip(); tick = function () { poll(); if (moment().min !== lastMin) { lastMin = moment().min; strip(); } };
         $('.done').focus();
+        mark({ t: t.id, cls: cls, relief: r.relief, date: m.date, d: m.d, min: m.min, p: p });
       }, function (x) {
         console.error(x);
         stop(/permission|PERMISSION/.test(x.code + x.message) ? 'Not saved. You may have already signed ' + cls + ', Period ' + p + '. If not, check that the date and time on this phone are correct.' : 'Not saved. Check your internet connection and try again.');
@@ -350,9 +400,10 @@ function teacherPage(s) {
   tick = function () {
     var m = moment(), p = periodAt(m.d, m.min);
     $('#clk').innerHTML = DAY[m.d] + ' · ' + pad(m.at.getHours() % 12 || 12) + ':' + pad(m.at.getMinutes()) + ':' + pad(m.at.getSeconds()) + (m.at.getHours() < 12 ? ' AM' : ' PM');
+    poll();
     if (m.min === lastMin) return; lastMin = m.min;
     $('#per').textContent = 'Period ' + p;
-    $('#strip').innerHTML = bell(m.d).map(function (b, i) { return '<i class="' + (i + 1 === p ? 'on' : m.min >= b[1] ? 'past' : '') + '">' + (i + 1) + '</i>' + (i === 0 || (i === 5 && m.d !== 5) ? '<i class="brk"></i>' : ''); }).join('');
+    strip();
     who();
   };
   tick();
@@ -687,7 +738,7 @@ var ACT = {
   menu: function () { $('.side').classList.add('open'); var s = document.createElement('div'); s.className = 'shade'; s.onclick = function () { s.remove(); $('.side').classList.remove('open'); }; $('.admin').append(s); },
   close: function () { $('#dlg').close(); },
   delrec: function (b) { var r = rec(b.dataset.id); if (!r) return; confirmBox('Delete this record?', esc(r.name) + ', ' + esc(r.cls) + ', Period ' + r.p + ', ' + t12(r.min) + ' on ' + nice(r.date) + '. This cannot be undone.', 'Delete', function () {
-    limit(DB.commit([['records/' + r.id, null]]), 20000).then(function () { records = records.filter(function (x) { return x.id !== r.id; }); index(); redraw(); toast('Record deleted'); }, function (e) { console.error(e); toast('Not deleted. Check your internet connection.'); });
+    limit(DB.commit([['records/' + r.id, null]].concat(boardWrites(r))), 20000).then(function () { records = records.filter(function (x) { return x.id !== r.id; }); index(); redraw(); toast('Record deleted'); }, function (e) { console.error(e); toast('Not deleted. Check your internet connection.'); });
   }); },
   forgot: function () { var e = $('#u').value.trim(); if (!e) { $('#lerr').textContent = 'Enter your email first.'; $('#u').focus(); return; } DB.reset(e).then(function () { toast('If this email has an account, a reset link is on its way'); }, function (x) { console.error(x); $('#lerr').textContent = 'The reset email could not be sent.'; }); },
   more: function () { view.max += 200; drawRecords(); },
